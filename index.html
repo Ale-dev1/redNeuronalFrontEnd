@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>MNIST Canvas Feedback Visual con Reentrenamiento Guiado</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+  body { font-family: Arial, sans-serif; }
+  canvas { border:1px solid #000; cursor: crosshair; background: black; }
+  button { margin-top: 10px; margin-right: 5px; padding: 5px 10px; }
+  input { margin-top: 10px; width: 60px; }
+  table { border-collapse: collapse; margin-top: 10px; }
+  table, th, td { border: 1px solid black; padding: 5px; text-align: center; }
+  .high-error { background-color: #f99; }
+  .medium-error { background-color: #ffeb99; }
+  #progress-container { width: 600px; height: 20px; border: 1px solid #000; margin-top: 10px; }
+  #progress-bar { height: 100%; width: 0%; background-color: green; }
+</style>
+</head>
+<body>
+<h2>MNIST Canvas Feedback Visual con Reentrenamiento Guiado</h2>
+
+<canvas id="canvas" width="280" height="280"></canvas>
+<br>
+<button onclick="predecir()">Predecir</button>
+<button onclick="limpiar()">Limpiar</button>
+<input type="number" id="etiqueta" placeholder="Número correcto 0-9" min="0" max="9">
+<button onclick="acumularFeedback()">Acumular Feedback</button>
+<button onclick="entrenarBatch()">Entrenar Batch</button>
+<button onclick="evaluarModelo()">Evaluar Modelo</button>
+
+<p id="resultado"></p>
+<p id="feedback-acumulado">Feedback acumulado: 0 ejemplos</p>
+<p id="problematicos"></p>
+
+<div id="progress-container">
+    <div id="progress-bar"></div>
+</div>
+
+<h3>Errores por dígito (F1-score)</h3>
+<canvas id="f1Chart" width="600" height="300"></canvas>
+
+<div id="evaluacion"></div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = "black";
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+let dibujando = false;
+let feedbackBatch = [];
+let f1Scores = Array(10).fill(1);
+
+canvas.addEventListener('mousedown', () => dibujando = true);
+canvas.addEventListener('mouseup', () => dibujando = false);
+canvas.addEventListener('mouseleave', () => dibujando = false);
+canvas.addEventListener('mousemove', dibujar);
+
+function dibujar(e) {
+    if (!dibujando) return;
+    ctx.fillStyle = "white";
+    ctx.beginPath();
+    ctx.arc(e.offsetX, e.offsetY, 15, 0, Math.PI*2);
+    ctx.fill();
+}
+
+function limpiar() {
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    document.getElementById('resultado').innerText = '';
+}
+
+function getPixels() {
+    const tmpCanvas = document.createElement('canvas');
+    tmpCanvas.width = 28;
+    tmpCanvas.height = 28;
+    const tmpCtx = tmpCanvas.getContext('2d');
+    tmpCtx.drawImage(canvas, 0, 0, 28, 28);
+    const imgData = tmpCtx.getImageData(0, 0, 28, 28).data;
+    const pixels = [];
+    for (let i = 0; i < imgData.length; i += 4) {
+        const val = (imgData[i] + imgData[i+1] + imgData[i+2]) / 3;
+        pixels.push(1 - val / 255);
+    }
+    return pixels;
+}
+
+async function predecir() {
+    const pixels = getPixels();
+    const response = await fetch('https://apiredneuronal.onrender.com/predecir', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({pixels})
+    });
+    const data = await response.json();
+    if (data.error) {
+        document.getElementById('resultado').innerText = 'Error: ' + data.error;
+    } else {
+        document.getElementById('resultado').innerHTML = 
+            `<b>Predicción:</b> ${data.prediccion}<br>
+             <b>Probabilidades:</b> ${data.probabilidades.map(p => p.toFixed(2))}`;
+    }
+}
+
+function acumularFeedback() {
+    const etiqueta = parseInt(document.getElementById('etiqueta').value);
+    if (isNaN(etiqueta) || etiqueta < 0 || etiqueta > 9) {
+        alert("Ingresa un número válido (0-9)");
+        return;
+    }
+    const pixels = getPixels();
+    feedbackBatch.push({pixels, correcto: etiqueta});
+    document.getElementById('feedback-acumulado').innerText = 
+        `Feedback acumulado: ${feedbackBatch.length} ejemplos`;
+    limpiar();
+}
+
+// -------------------- Gráfico de barras --------------------
+let f1Chart = new Chart(document.getElementById('f1Chart').getContext('2d'), {
+    type: 'bar',
+    data: {
+        labels: [...Array(10).keys()],
+        datasets: [{
+            label: 'F1-score',
+            data: Array(10).fill(1),
+            backgroundColor: Array(10).fill('green')
+        }]
+    },
+    options: { scales: { y: { min: 0, max: 1 } } }
+});
+
+async function entrenarBatch() {
+    if (feedbackBatch.length === 0) {
+        alert("No hay ejemplos acumulados");
+        return;
+    }
+
+    const progressBar = document.getElementById('progress-bar');
+
+    // Detectar dígitos problemáticos actuales
+    const problemDigits = f1Scores.map((f1, i) => f1 < 0.8 ? i : null).filter(v => v !== null);
+    document.getElementById('problematicos').innerText = 
+        problemDigits.length ? `Dígitos más problemáticos: ${problemDigits.join(', ')}` : 'Todos los dígitos aceptables';
+
+    // Reentrenar priorizando ejemplos problemáticos
+    const prioritarios = feedbackBatch.filter(e => problemDigits.includes(e.correcto));
+    const resto = feedbackBatch.filter(e => !problemDigits.includes(e.correcto));
+    const entrenamientoOrdenado = [...prioritarios, ...resto];
+
+    for (let i = 0; i < entrenamientoOrdenado.length; i++) {
+        await fetch('https://apiredneuronal.onrender.com/feedback', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify(entrenamientoOrdenado[i])
+        });
+        progressBar.style.width = `${((i+1)/entrenamientoOrdenado.length)*100}%`;
+    }
+
+    alert(`Modelo ajustado con ${feedbackBatch.length} ejemplos`);
+    feedbackBatch = [];
+    document.getElementById('feedback-acumulado').innerText = 'Feedback acumulado: 0 ejemplos';
+    progressBar.style.width = '0%';
+
+    await evaluarModelo(); // Actualiza tabla, gráfico y dígitos problemáticos
+}
+
+async function evaluarModelo() {
+    const response = await fetch('https://apiredneuronal.onrender.com/evaluar');
+    const data = await response.json();
+    if (data.error) { alert("Error: " + data.error); return; }
+
+    // Actualizar tabla de evaluación
+    const contenedor = document.getElementById('evaluacion');
+    contenedor.innerHTML = "<h3>Matriz de Confusión</h3>";
+    let tabla = "<table><tr><th>Clase\\Pred</th>" + [...Array(10).keys()].map(i => `<th>${i}</th>`).join('') + "</tr>";
+    data.matriz_confusion.forEach((fila, i) => {
+        tabla += `<tr><th>${i}</th>${fila.map(v => `<td>${v}</td>`).join('')}</tr>`;
+    });
+    tabla += "</table>";
+    contenedor.innerHTML += tabla;
+
+    contenedor.innerHTML += "<h3>Reporte por Clase (Precision, Recall, F1-score)</h3>";
+    let rep = "<table><tr><th>Clase</th><th>Precision</th><th>Recall</th><th>F1-score</th></tr>";
+    const f1Values = [];
+    const f1Colors = [];
+    Object.keys(data.reporte_clases).forEach(clase => {
+        if (!["accuracy", "macro avg", "weighted avg"].includes(clase)) {
+            const r = data.reporte_clases[clase];
+            let claseClass = '';
+            if (r['f1-score'] < 0.7) { claseClass = 'high-error'; f1Colors.push('red'); }
+            else if (r['f1-score'] < 0.85) { claseClass = 'medium-error'; f1Colors.push('yellow'); }
+            else { f1Colors.push('green'); }
+            f1Values.push(r['f1-score']);
+            rep += `<tr class="${claseClass}"><td>${clase}</td><td>${r.precision.toFixed(2)}</td><td>${r.recall.toFixed(2)}</td><td>${r['f1-score'].toFixed(2)}</td></tr>`;
+        }
+    });
+    rep += "</table>";
+    contenedor.innerHTML += rep;
+
+    // Actualizar gráfico y dígitos problemáticos
+    f1Chart.data.datasets[0].data = f1Values;
+    f1Chart.data.datasets[0].backgroundColor = f1Colors;
+    f1Chart.update();
+
+    f1Scores = f1Values;
+    const problemDigits = f1Values.map((f1, i) => f1 < 0.8 ? `${i} (F1=${f1.toFixed(2)})` : null).filter(v => v !== null);
+    document.getElementById('problematicos').innerText = 
+        problemDigits.length ? `Dígitos más problemáticos: ${problemDigits.join(', ')}` : 'Todos los dígitos aceptables';
+}
+</script>
+</body>
+</html>
