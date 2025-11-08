@@ -2,54 +2,45 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<title>MNIST Canvas Feedback Visual con Reentrenamiento Guiado</title>
+<title>MNIST Canvas Feedback Visual con Barra de Progreso</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<style>
-  body { font-family: Arial, sans-serif; }
-  canvas { border:1px solid #000; cursor: crosshair; background: black; }
-  button { margin-top: 10px; margin-right: 5px; padding: 5px 10px; }
-  input { margin-top: 10px; width: 60px; }
-  table { border-collapse: collapse; margin-top: 10px; }
-  table, th, td { border: 1px solid black; padding: 5px; text-align: center; }
-  .high-error { background-color: #f99; }
-  .medium-error { background-color: #ffeb99; }
-  #progress-container { width: 600px; height: 20px; border: 1px solid #000; margin-top: 10px; }
-  #progress-bar { height: 100%; width: 0%; background-color: green; }
-</style>
+<script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body>
-<h2>MNIST Canvas Feedback Visual con Reentrenamiento Guiado</h2>
+<body class="bg-gray-100 font-sans p-6">
 
-<canvas id="canvas" width="280" height="280"></canvas>
-<br>
-<button onclick="predecir()">Predecir</button>
-<button onclick="limpiar()">Limpiar</button>
-<input type="number" id="etiqueta" placeholder="Número correcto 0-9" min="0" max="9">
-<button onclick="acumularFeedback()">Acumular Feedback</button>
-<button onclick="entrenarBatch()">Entrenar Batch</button>
-<button onclick="evaluarModelo()">Evaluar Modelo</button>
+<h2 class="text-2xl font-bold mb-4">MNIST Canvas Feedback Visual con Barra de Progreso y Dígitos Problemáticos</h2>
 
-<p id="resultado"></p>
-<p id="feedback-acumulado">Feedback acumulado: 0 ejemplos</p>
-<p id="problematicos"></p>
+<canvas id="canvas" width="280" height="280" class="border border-black cursor-crosshair bg-black mb-4"></canvas>
 
-<div id="progress-container">
-    <div id="progress-bar"></div>
+<div class="flex flex-wrap gap-2 mb-4">
+  <button onclick="predecir()" class="px-3 py-1 bg-blue-500 text-white rounded hover:bg-blue-600">Predecir</button>
+  <button onclick="limpiar()" class="px-3 py-1 bg-gray-500 text-white rounded hover:bg-gray-600">Limpiar</button>
+  <input type="number" id="etiqueta" placeholder="Número correcto 0-9" min="0" max="9" class="border border-gray-400 rounded px-2 py-1 w-20">
+  <button onclick="acumularFeedback()" class="px-3 py-1 bg-yellow-500 text-white rounded hover:bg-yellow-600">Acumular Feedback</button>
+  <button onclick="entrenarBatch()" class="px-3 py-1 bg-green-500 text-white rounded hover:bg-green-600">Entrenar Batch</button>
+  <button onclick="evaluarModelo()" class="px-3 py-1 bg-purple-500 text-white rounded hover:bg-purple-600">Evaluar Modelo</button>
 </div>
 
-<h3>Errores por dígito (F1-score)</h3>
-<canvas id="f1Chart" width="600" height="300"></canvas>
+<p id="resultado" class="mb-2"></p>
+<p id="feedback-acumulado" class="mb-2 font-medium"></p>
+<p id="problematicos" class="mb-4 font-medium"></p>
+
+<div id="progress-container" class="w-[600px] h-5 border border-black mb-4">
+    <div id="progress-bar" class="h-full bg-green-500 w-0"></div>
+</div>
+
+<h3 class="text-xl font-semibold mb-2">Errores por dígito (F1-score)</h3>
+<canvas id="f1Chart" width="600" height="300" class="mb-6"></canvas>
 
 <div id="evaluacion"></div>
-
 <script>
+const API_URL = "https://apiredneuronal.onrender.com"; // Cambia por tu URL de Render
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
 ctx.fillStyle = "black";
 ctx.fillRect(0, 0, canvas.width, canvas.height);
 let dibujando = false;
 let feedbackBatch = [];
-let f1Scores = Array(10).fill(1);
 
 canvas.addEventListener('mousedown', () => dibujando = true);
 canvas.addEventListener('mouseup', () => dibujando = false);
@@ -87,7 +78,7 @@ function getPixels() {
 
 async function predecir() {
     const pixels = getPixels();
-    const response = await fetch('https://apiredneuronal.onrender.com/predecir', {
+    const response = await fetch(`${API_URL}/predecir`, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({pixels})
@@ -115,6 +106,31 @@ function acumularFeedback() {
     limpiar();
 }
 
+async function entrenarBatch() {
+    if (feedbackBatch.length === 0) {
+        alert("No hay ejemplos acumulados");
+        return;
+    }
+
+    const progressBar = document.getElementById('progress-bar');
+    for (let i = 0; i < feedbackBatch.length; i++) {
+        await fetch(`${API_URL}/feedback`, {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify(feedbackBatch[i])
+        });
+        progressBar.style.width = `${((i+1)/feedbackBatch.length)*100}%`;
+    }
+
+    alert(`Modelo ajustado con ${feedbackBatch.length} ejemplos`);
+    feedbackBatch = [];
+    document.getElementById('feedback-acumulado').innerText = 'Feedback acumulado: 0 ejemplos';
+    progressBar.style.width = '0%';
+
+    await evaluarModelo();
+    await actualizarProblematicos();
+}
+
 // -------------------- Gráfico de barras --------------------
 let f1Chart = new Chart(document.getElementById('f1Chart').getContext('2d'), {
     type: 'bar',
@@ -126,50 +142,19 @@ let f1Chart = new Chart(document.getElementById('f1Chart').getContext('2d'), {
             backgroundColor: Array(10).fill('green')
         }]
     },
-    options: { scales: { y: { min: 0, max: 1 } } }
+    options: {
+        scales: { y: { min: 0, max: 1 } }
+    }
 });
 
-async function entrenarBatch() {
-    if (feedbackBatch.length === 0) {
-        alert("No hay ejemplos acumulados");
+async function evaluarModelo() {
+    const response = await fetch(`${API_URL}/evaluar`);
+    const data = await response.json();
+    if (data.error) {
+        alert("Error: " + data.error);
         return;
     }
 
-    const progressBar = document.getElementById('progress-bar');
-
-    // Detectar dígitos problemáticos actuales
-    const problemDigits = f1Scores.map((f1, i) => f1 < 0.8 ? i : null).filter(v => v !== null);
-    document.getElementById('problematicos').innerText = 
-        problemDigits.length ? `Dígitos más problemáticos: ${problemDigits.join(', ')}` : 'Todos los dígitos aceptables';
-
-    // Reentrenar priorizando ejemplos problemáticos
-    const prioritarios = feedbackBatch.filter(e => problemDigits.includes(e.correcto));
-    const resto = feedbackBatch.filter(e => !problemDigits.includes(e.correcto));
-    const entrenamientoOrdenado = [...prioritarios, ...resto];
-
-    for (let i = 0; i < entrenamientoOrdenado.length; i++) {
-        await fetch('https://apiredneuronal.onrender.com/feedback', {
-            method: 'POST',
-            headers: {'Content-Type':'application/json'},
-            body: JSON.stringify(entrenamientoOrdenado[i])
-        });
-        progressBar.style.width = `${((i+1)/entrenamientoOrdenado.length)*100}%`;
-    }
-
-    alert(`Modelo ajustado con ${feedbackBatch.length} ejemplos`);
-    feedbackBatch = [];
-    document.getElementById('feedback-acumulado').innerText = 'Feedback acumulado: 0 ejemplos';
-    progressBar.style.width = '0%';
-
-    await evaluarModelo(); // Actualiza tabla, gráfico y dígitos problemáticos
-}
-
-async function evaluarModelo() {
-    const response = await fetch('https://apiredneuronal.onrender.com/evaluar');
-    const data = await response.json();
-    if (data.error) { alert("Error: " + data.error); return; }
-
-    // Actualizar tabla de evaluación
     const contenedor = document.getElementById('evaluacion');
     contenedor.innerHTML = "<h3>Matriz de Confusión</h3>";
     let tabla = "<table><tr><th>Clase\\Pred</th>" + [...Array(10).keys()].map(i => `<th>${i}</th>`).join('') + "</tr>";
@@ -197,16 +182,23 @@ async function evaluarModelo() {
     rep += "</table>";
     contenedor.innerHTML += rep;
 
-    // Actualizar gráfico y dígitos problemáticos
     f1Chart.data.datasets[0].data = f1Values;
     f1Chart.data.datasets[0].backgroundColor = f1Colors;
     f1Chart.update();
-
-    f1Scores = f1Values;
-    const problemDigits = f1Values.map((f1, i) => f1 < 0.8 ? `${i} (F1=${f1.toFixed(2)})` : null).filter(v => v !== null);
-    document.getElementById('problematicos').innerText = 
-        problemDigits.length ? `Dígitos más problemáticos: ${problemDigits.join(', ')}` : 'Todos los dígitos aceptables';
 }
+
+async function actualizarProblematicos() {
+    const response = await fetch(`${API_URL}/digitos_problematicos`);
+    const data = await response.json();
+    if (data.error) return;
+    const lista = data.digitos_problematicos.map(d => `${d[0]} (F1=${d[1].toFixed(2)})`);
+    document.getElementById('problematicos').innerText = 
+        lista.length ? `Dígitos más problemáticos: ${lista.join(', ')}` : 'Todos los dígitos aceptables';
+}
+
+// Inicializar
+evaluarModelo();
+actualizarProblematicos();
 </script>
 </body>
 </html>
